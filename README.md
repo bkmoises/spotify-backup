@@ -12,7 +12,7 @@ Backup das playlists e das **Músicas Curtidas** do usuário autenticado no Spot
 - `.github/workflows/main.yml`: backup agendado/manual, após executar os testes.
 - `.github/workflows/tests.yml`: testes em pushes e pull requests, sem secrets.
 
-O Gist recebe dois arquivos na mesma requisição de atualização:
+O Gist recebe o backup das playlists e, quando autorizado, o das Músicas Curtidas na mesma requisição:
 
 - `spotify-backup.json`: lista de playlists, mantendo os campos `id`, `name` e `tracks` do formato anterior.
 - `spotify-liked-songs.json`: lista de Músicas Curtidas, antes não coletadas pelo script.
@@ -21,7 +21,7 @@ As faixas mantêm `track_id`, `artist` e `name`, com metadados adicionais de art
 
 ## Proteção do backup anterior
 
-O script coleta todas as páginas de playlists, faixas e Músicas Curtidas antes de publicar. Cada resposta precisa ter status HTTP de sucesso e estrutura válida. Os totais devem coincidir com o número de itens recebidos; mudanças de total e de `snapshot_id` da playlist durante a coleta cancelam a execução.
+O script coleta todas as páginas das coleções que vai atualizar antes de publicar. Cada resposta precisa ter status HTTP de sucesso e estrutura válida. Os totais devem coincidir com o número de itens recebidos; mudanças de total e de `snapshot_id` da playlist durante a coleta cancelam a execução.
 
 Erros HTTP, timeout, JSON inválido, paginação incompleta ou repetida e falhas na leitura do backup anterior interrompem a execução **antes da atualização do Gist**. Há até três novas tentativas para leituras e renovação do token em falhas transitórias, incluindo HTTP 429 com `Retry-After`. A gravação não é repetida automaticamente.
 
@@ -29,7 +29,8 @@ Antes da atualização, o backup existente é lido e comparado, incluindo conte�
 
 - nenhuma faixa é coletada em toda a biblioteca;
 - uma coleção anteriormente preenchida retorna completamente vazia;
-- uma playlist presente nos dois backups passa de preenchida para vazia.
+- uma playlist presente nos dois backups passa de preenchida para vazia;
+- uma playlist do backup anterior some e o Spotify informa que o token tem permissões limitadas para playlists.
 
 Playlists novas vazias são permitidas se houver músicas em outra coleção. Remoções parciais de faixas e exclusões individuais de playlists continuam refletindo o estado atual do Spotify. Essa proteção não detecta toda resposta semanticamente incorreta da API nem oferece uma transação única entre Spotify e GitHub. As execuções deste workflow são serializadas para evitar gravações concorrentes.
 
@@ -37,7 +38,7 @@ Playlists novas vazias são permitidas se houver músicas em outra coleção. Re
 
 1. Crie um Gist **secret** e anote seu ID. Para iniciar, use um arquivo de apresentação, como `README.txt`; os JSONs serão criados pelo script. Um Gist secret é acessível por quem possui o link.
 2. Cadastre um aplicativo no [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/).
-3. Autorize a conta e gere um refresh token com os escopos `playlist-read-private`, `playlist-read-collaborative` e `user-library-read`. Um token antigo sem leitura da biblioteca precisa de nova autorização; renovar o token não acrescenta permissões.
+3. Autorize a conta e gere um refresh token com `playlist-read-private` e `playlist-read-collaborative` para a cobertura de playlists. Inclua `user-library-read` para atualizar as Músicas Curtidas. Se o Spotify informar que o token não tem esse último escopo, o script registra um aviso, atualiza as playlists se a coleta for válida e preserva qualquer arquivo de curtidas existente. Para acrescentar permissões, autorize o aplicativo novamente e atualize o secret `REFRESH_TOKEN`.
 4. Em **Settings > Secrets and variables > Actions**, configure:
 
 | Secret | Conteúdo |
