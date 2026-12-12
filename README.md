@@ -2,106 +2,79 @@
 
 ![GitHub Workflow Status](https://github.com/bkmoises/spotify-backup/actions/workflows/main.yml/badge.svg)
 
-## Sobre
+Backup das playlists e das **Músicas Curtidas** do usuário autenticado no Spotify, armazenado em um Gist do GitHub. A execução automática ocorre diariamente às **03:00 UTC**, com opção manual em **Actions > Spotify Playlist Backup > Run workflow**.
 
-Este projeto realiza o **backup automático das playlists do Spotify** do usuário e armazena os dados em um arquivo JSON hospedado em um [Gist](https://gist.github.com/) do GitHub. O objetivo é facilitar o versionamento e a recuperação rápida das playlists, músicas e artistas favoritos de um usuário Spotify.
+## Arquivos e funcionamento
 
-O backup é executado automaticamente via **GitHub Actions** todos os dias às 3h da manhã (UTC), podendo ser disparado manualmente conforme necessário.
+- `spotify_backup_gist.py`: autenticação, coleta, validação e publicação.
+- `requirements.txt`: dependências Python.
+- `tests/test_spotify_backup.py`: testes com HTTP simulado, sem acesso a contas reais.
+- `.github/workflows/main.yml`: backup agendado/manual, após executar os testes.
+- `.github/workflows/tests.yml`: testes em pushes e pull requests, sem secrets.
 
-## Como Funciona
+O Gist recebe dois arquivos na mesma requisição de atualização:
 
-1. O script Python se conecta à API do Spotify utilizando autenticação via OAuth (Token de Atualização).
-2. Ele coleta todas as playlists do usuário, incluindo todas as faixas (usando paginação quando necessário).
-3. O arquivo `spotify-backup.json` é atualizado em um Gist privado do usuário autenticado no GitHub.
-4. Logs e status são facilmente verificados pelo GitHub Actions.
+- `spotify-backup.json`: lista de playlists, mantendo os campos `id`, `name` e `tracks` do formato anterior.
+- `spotify-liked-songs.json`: lista de Músicas Curtidas, antes não coletadas pelo script.
 
-## Estrutura
+As faixas mantêm `track_id`, `artist` e `name`, com metadados adicionais de artistas, URI, tipo, arquivo local e data de inclusão quando disponíveis. Itens indisponíveis são preservados na posição original com `unavailable: true`; arquivos locais e episódios não são descartados. Este é um backup de metadados, sem download de áudio, álbuns salvos ou artistas seguidos.
 
-- `spotify_backup_gist.py` — Script principal responsável pelo backup das playlists.
-- `.github/workflows/main.yml` — Workflow do GitHub Actions para execução automática e agendada do script.
+## Proteção do backup anterior
+
+O script coleta todas as páginas de playlists, faixas e Músicas Curtidas antes de publicar. Cada resposta precisa ter status HTTP de sucesso e estrutura válida. Os totais devem coincidir com o número de itens recebidos; mudanças de total e de `snapshot_id` da playlist durante a coleta cancelam a execução.
+
+Erros HTTP, timeout, JSON inválido, paginação incompleta ou repetida e falhas na leitura do backup anterior interrompem a execução **antes da atualização do Gist**. Há até três novas tentativas para leituras e renovação do token em falhas transitórias, incluindo HTTP 429 com `Retry-After`. A gravação não é repetida automaticamente.
+
+Antes da atualização, o backup existente é lido e comparado, incluindo conteúdo completo de arquivos que o GitHub retorne truncados. A gravação é bloqueada quando:
+
+- nenhuma faixa é coletada em toda a biblioteca;
+- uma coleção anteriormente preenchida retorna completamente vazia;
+- uma playlist presente nos dois backups passa de preenchida para vazia.
+
+Playlists novas vazias são permitidas se houver músicas em outra coleção. Remoções parciais de faixas e exclusões individuais de playlists continuam refletindo o estado atual do Spotify. Essa proteção não detecta toda resposta semanticamente incorreta da API nem oferece uma transação única entre Spotify e GitHub. As execuções deste workflow são serializadas para evitar gravações concorrentes.
 
 ## Configuração
 
-### 1. Criar um Gist Privado
+1. Crie um Gist **secret** e anote seu ID. Para iniciar, use um arquivo de apresentação, como `README.txt`; os JSONs serão criados pelo script. Um Gist secret é acessível por quem possui o link.
+2. Cadastre um aplicativo no [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/).
+3. Autorize a conta e gere um refresh token com os escopos `playlist-read-private`, `playlist-read-collaborative` e `user-library-read`. Um token antigo sem leitura da biblioteca precisa de nova autorização; renovar o token não acrescenta permissões.
+4. Em **Settings > Secrets and variables > Actions**, configure:
 
-- Crie um novo gist privado em [gist.github.com](https://gist.github.com) e anote seu **ID** (aparece na URL após `/gists/`).
+| Secret | Conteúdo |
+| --- | --- |
+| `CLIENT_ID` | Identificador do aplicativo Spotify |
+| `CLIENT_SECRET` | Segredo do aplicativo Spotify |
+| `REFRESH_TOKEN` | Refresh token da conta autorizada |
+| `USER_ID` | ID da mesma conta; o script valida a identidade |
+| `GIST_ID` | ID do Gist de destino |
+| `GIST_TOKEN` | Token GitHub com permissão de escrita em Gists |
 
-### 2. Registrar um Aplicativo no Spotify
+O script usa os endpoints atuais de [playlists do usuário](https://developer.spotify.com/personal/documentation/web-api/reference/get-a-list-of-current-users-playlists), [itens da playlist](https://developer.spotify.com/personal/documentation/web-api/reference/get-playlists-items) e [Músicas Curtidas](https://developer.spotify.com/personal/documentation/web-api/reference/get-users-saved-tracks). A cobertura depende das permissões concedidas e do acesso disponibilizado pelo Spotify ao aplicativo. Se uma playlist listada não puder ser lida, a execução falha e preserva o backup anterior.
 
-- Cadastre um app em [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/)
-- Copie o **Client ID**, **Client Secret** e gere o **Refresh Token**.
+## Desenvolvimento e testes
 
-### 3. Adicionar Secrets no repositório GitHub
+O workflow usa Python 3.12. Para executar localmente:
 
-No seu repositório, acesse **Settings > Secrets and variables > Actions** e adicione os seguintes secrets:
-
-- `CLIENT_ID`: Seu Client ID do Spotify.
-- `CLIENT_SECRET`: Seu Client Secret do Spotify.
-- `REFRESH_TOKEN`: Seu Refresh Token do Spotify.
-- `USER_ID`: Seu ID de usuário do Spotify.
-- `GIST_ID`: O ID do gist que irá armazenar o backup.
-- `GIST_TOKEN`: Token de acesso do GitHub com permissão de escrita no gist.
-
-### 4. Estrutura do arquivo de workflow (`.github/workflows/main.yml`)
-
-Exemplo de configuração:
-
-```yaml
-name: Spotify Playlist Backup
-
-on:
-  schedule:
-    - cron: '0 3 * * *'
-  workflow_dispatch:
-
-jobs:
-  backup:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout do repositório
-        uses: actions/checkout@v4
-
-      - name: Instalar dependências
-        run: pip install requests python-dotenv
-
-      - name: Executar backup do Spotify para o Gist
-        run: python spotify_backup_script.py
-        env:
-          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
-          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
-          GIST_ID: ${{ secrets.GIST_ID }}
-          USER_ID: ${{ secrets.USER_ID }}
-          CLIENT_ID: ${{ secrets.CLIENT_ID }}
-          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python -m py_compile spotify_backup_gist.py
 ```
 
-## Exemplo de Saída
+Para um backup real, configure as seis variáveis acima no ambiente ou em um `.env` local e execute:
 
-O Gist atualizado conterá um JSON com estrutura semelhante a:
-
-```json
-[
-  {
-    "id": "playlist_id",
-    "name": "Nome da Playlist",
-    "tracks": [
-      {
-        "track_id": "id_da_musica",
-        "artist": "Nome do Artista",
-        "name": "Nome da Música"
-      },
-      ...
-    ]
-  },
-  ...
-]
+```bash
+python spotify_backup_gist.py
 ```
 
-## Licença
+Esse comando **atualiza o Gist configurado**; use um Gist de teste durante o desenvolvimento. Nunca versione tokens, `.env` ou dados pessoais. A execução retorna código 1 em falhas e evita registrar tokens e corpos de respostas.
 
-Este projeto está licenciado sob os termos da [MIT License](LICENSE).
+## Falhas e recuperação
 
----
+Consulte os logs em **Actions**. Em falhas de leitura, corrija permissões, credenciais ou disponibilidade da API e execute novamente. Se a conexão cair durante o PATCH, confira o histórico do Gist: o servidor pode ter aplicado a atualização antes da perda da resposta.
 
-Projeto desenvolvido por [@bkmoises](https://github.com/bkmoises)
+Para recuperar um backup já sobrescrito pelo script antigo, abra o Gist, entre em **Revisions** e recupere o conteúdo da última revisão válida. Se o arquivo atual estiver vazio ou inválido, restaure essa revisão antes de executar a nova versão.
+
+Se uma coleção foi esvaziada intencionalmente, confirme a alteração no Spotify, guarde a revisão anterior e ajuste manualmente apenas a coleção correspondente no JSON do Gist para `[]` antes de executar novamente. Uma biblioteca totalmente sem faixas permanece bloqueada por segurança.
