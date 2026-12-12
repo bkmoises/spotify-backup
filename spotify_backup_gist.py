@@ -15,6 +15,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 SPOTIFY_API = "https://api.spotify.com/v1"
 PLAYLIST_FILE = "spotify-backup.json"
 SAVED_TRACKS_FILE = "spotify-liked-songs.json"
+PLAYLIST_SCOPES = {"playlist-read-private", "playlist-read-collaborative"}
 TIMEOUT = (10, 60)
 REQUIRED_ENVS = (
     "GIST_ID", "GIST_TOKEN", "USER_ID", "CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"
@@ -60,12 +61,10 @@ def get_access_token_from_refresh(session, refresh_token, client_id, client_secr
     token = payload.get("access_token")
     if not isinstance(token, str) or not token:
         raise BackupError("Spotify não retornou um token de acesso válido.")
-    if "scope" in payload:
-        required_scopes = {"playlist-read-private", "playlist-read-collaborative", "user-library-read"}
-        scope = payload["scope"]
-        if not isinstance(scope, str) or not required_scopes.issubset(scope.split()):
-            raise BackupError("Autorize novamente o Spotify com os escopos de leitura documentados.")
-    return token
+    scope = payload.get("scope")
+    if "scope" in payload and not isinstance(scope, str):
+        raise BackupError("Spotify retornou escopos em formato inválido.")
+    return token, set(scope.split()) if scope is not None else None
 
 
 def fetch_all_items(session, url, headers):
@@ -128,7 +127,7 @@ def serialize_track(entry):
 
 
 def collect_backup(session, config):
-    token = get_access_token_from_refresh(
+    token, scopes = get_access_token_from_refresh(
         session, config["REFRESH_TOKEN"], config["CLIENT_ID"], config["CLIENT_SECRET"]
     )
     headers = {"Authorization": f"Bearer {token}"}
@@ -164,13 +163,17 @@ def collect_backup(session, config):
             "id": playlist_id, "name": playlist["name"],
             "tracks": [serialize_track(entry) for entry in entries],
         })
-    saved_tracks = [
-        serialize_track(entry)
-        for entry in fetch_all_items(session, f"{SPOTIFY_API}/me/tracks", headers)
-    ]
-    if not any(playlist["tracks"] for playlist in playlists) and not saved_tracks:
+    backup = {PLAYLIST_FILE: playlists}
+    if scopes is None or "user-library-read" in scopes:
+        backup[SAVED_TRACKS_FILE] = [
+            serialize_track(entry)
+            for entry in fetch_all_items(session, f"{SPOTIFY_API}/me/tracks", headers)
+        ]
+    else:
+        logging.warning("Músicas Curtidas não serão atualizadas: falta o escopo user-library-read.")
+    if not any(playlist["tracks"] for playlist in playlists) and not backup.get(SAVED_TRACKS_FILE):
         raise BackupError("Backup totalmente vazio; o Gist existente será preservado.")
-    return {PLAYLIST_FILE: playlists, SAVED_TRACKS_FILE: saved_tracks}
+    return backup, scopes
 
 
 def read_previous_file(session, headers, gist, filename):
@@ -206,7 +209,7 @@ def read_previous_file(session, headers, gist, filename):
     return previous
 
 
-def publish_backup(session, config, backup):
+def publish_backup(session, config, backup, scopes):
     url = f'https://api.github.com/gists/{config["GIST_ID"]}'
     headers = {
         "Authorization": f'Bearer {config["GIST_TOKEN"]}',
@@ -214,16 +217,24 @@ def publish_backup(session, config, backup):
     }
     gist = request_json(session, "GET", url, headers=headers)
     previous_playlists = read_previous_file(session, headers, gist, PLAYLIST_FILE)
-    previous_saved = read_previous_file(session, headers, gist, SAVED_TRACKS_FILE)
     playlists = backup[PLAYLIST_FILE]
-    if (previous_playlists and not playlists) or (previous_saved and not backup[SAVED_TRACKS_FILE]):
+    if previous_playlists and not playlists:
         raise BackupError("Uma coleção antes preenchida retornou vazia; Gist preservado.")
+    if SAVED_TRACKS_FILE in backup:
+        previous_saved = read_previous_file(session, headers, gist, SAVED_TRACKS_FILE)
+        if previous_saved and not backup[SAVED_TRACKS_FILE]:
+            raise BackupError("Uma coleção antes preenchida retornou vazia; Gist preservado.")
     previous_counts = {}
     for playlist in previous_playlists:
         if (not isinstance(playlist, dict) or not isinstance(playlist.get("id"), str)
                 or not isinstance(playlist.get("tracks"), list)):
             raise BackupError("Playlist inválida no backup anterior; Gist preservado.")
         previous_counts[playlist["id"]] = len(playlist["tracks"])
+    if scopes is not None and (missing_scopes := PLAYLIST_SCOPES - scopes):
+        logging.warning("A cobertura de playlists pode ser limitada sem os escopos %s.",
+                        ", ".join(sorted(missing_scopes)))
+        if previous_counts.keys() - {playlist["id"] for playlist in playlists}:
+            raise BackupError("Playlists do backup anterior ficaram ausentes com permissões limitadas; Gist preservado.")
     for playlist in playlists:
         if previous_counts.get(playlist["id"], 0) and not playlist["tracks"]:
             raise BackupError("Uma playlist antes preenchida retornou vazia; Gist preservado.")
@@ -247,8 +258,8 @@ def main():
     config = {name: os.environ[name].strip() for name in REQUIRED_ENVS}
     try:
         with create_session() as session:
-            backup = collect_backup(session, config)
-            publish_backup(session, config, backup)
+            backup, scopes = collect_backup(session, config)
+            publish_backup(session, config, backup, scopes)
     except BackupError as exc:
         logging.error("Backup cancelado: %s", exc)
         return 1

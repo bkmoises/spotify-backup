@@ -326,11 +326,23 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(self.run_main(responses), 1)
                 self.assert_no_write()
 
-    def test_reported_missing_scopes_never_write_partial_library(self):
+    def test_token_without_library_scope_updates_only_playlists(self):
         responses = valid_responses()
-        responses[0] = response({'access_token': 'token', 'scope': 'user-library-read'})
+        responses[0] = response({'access_token': 'token', 'scope': 'playlist-read-private'})
+        responses[4:6] = [response(gist(playlists=[{'id': 'p1', 'tracks': [track()]}], saved=[track()]))]
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertEqual(self.run_main(responses), 0)
+        self.assertIn('user-library-read', '\n'.join(logs.output))
+        self.assertNotIn(f'{BASE}/me/tracks', [call.args[1] for call in self.session.request.call_args_list])
+        write = self.session.request.call_args
+        self.assertEqual(write.args[0], 'PATCH')
+        self.assertEqual(set(write.kwargs['json']['files']), {backup.PLAYLIST_FILE})
+
+    def test_limited_playlist_scopes_cannot_drop_previously_backed_up_playlists(self):
+        responses = valid_responses()
+        responses[0] = response({'access_token': 'token', 'scope': 'playlist-read-private user-library-read'})
+        responses[5] = response(gist(playlists=[{'id': 'hidden', 'tracks': [track()]}]))
         self.assertEqual(self.run_main(responses), 1)
-        self.assertEqual(self.session.request.call_count, 1)
         self.assert_no_write()
 
     def test_reported_complete_scopes_allow_backup(self):
